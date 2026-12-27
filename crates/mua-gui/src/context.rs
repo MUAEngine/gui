@@ -6,6 +6,7 @@
 //! The immediate-mode context.
 
 use crate::command::{DrawCommand, Rect};
+use crate::text::{MonospaceMetrics, TextMeasure};
 use crate::theme::Theme;
 
 /// A mouse button.
@@ -71,9 +72,12 @@ struct Panel {
 /// Holds the draw list for the current frame and the little interaction state
 /// immediate mode genuinely needs: which widget the pointer is over, and which
 /// one is being pressed.
-#[derive(Clone, Debug)]
 pub struct Context {
     theme: Theme,
+    /// How text is measured. Defaults to monospace metrics, which is exactly
+    /// right for the profiler and inspector; a host with a real font supplies
+    /// its own.
+    metrics: Box<dyn TextMeasure + Send + Sync>,
     commands: Vec<DrawCommand>,
     input: Input,
     prev_mouse_down: bool,
@@ -83,6 +87,15 @@ pub struct Context {
     hot: Option<WidgetId>,
     active: Option<WidgetId>,
     in_frame: bool,
+}
+
+impl std::fmt::Debug for Context {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Context")
+            .field("commands", &self.commands.len())
+            .field("panels_open", &self.panels.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for Context {
@@ -103,6 +116,7 @@ impl Context {
     pub fn with_theme(theme: Theme) -> Self {
         Self {
             theme,
+            metrics: Box::new(MonospaceMetrics::default()),
             commands: Vec::new(),
             input: Input::default(),
             prev_mouse_down: false,
@@ -124,6 +138,20 @@ impl Context {
     /// Replaces the theme. Takes effect from the next widget.
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
+    }
+
+    /// Supplies exact text measurement from the host's font system.
+    ///
+    /// Without this the UI uses monospace metrics, which are exactly right for
+    /// the profiler and inspector and wrong for proportional text.
+    pub fn set_text_measure(&mut self, metrics: Box<dyn TextMeasure + Send + Sync>) {
+        self.metrics = metrics;
+    }
+
+    /// Width of `text` at the body size, in pixels.
+    #[must_use]
+    pub fn measure(&self, text: &str) -> f32 {
+        self.metrics.width(text, self.theme.text_size)
     }
 
     /// Begins a frame.
@@ -394,18 +422,24 @@ impl Context {
     /// problem, not a cosmetic one.
     pub fn stat(&mut self, key: &str, value: &str) {
         let rect = self.next_rect(self.theme.text_size + self.theme.space(1.0));
+        let value_width = self.metrics.width(value, self.theme.caption_size);
+        // Truncate the key so it cannot run underneath the value.
+        let key_room = (rect.width - value_width - self.theme.space(2.0)).max(0.0);
+        let key_text = self.metrics.truncate(key, self.theme.caption_size, key_room);
         self.commands.push(DrawCommand::Text {
             x: rect.x,
             y: rect.y,
-            text: key.to_owned(),
+            text: key_text,
             color: self.theme.fg_muted,
             size: self.theme.caption_size,
         });
-        // Right-aligned by an estimated advance width. A real text backend
-        // would measure; this keeps the core free of font machinery.
-        let estimated = value.chars().count() as f32 * self.theme.caption_size * 0.6;
+        // Right-aligned by actual measurement. An earlier version estimated
+        // 0.6 em per character, which made numeric columns drift — and a
+        // profiler column you cannot scan is a correctness problem, not a
+        // cosmetic one.
+        let value_width = self.metrics.width(value, self.theme.caption_size);
         self.commands.push(DrawCommand::Text {
-            x: (rect.right() - estimated).max(rect.x),
+            x: (rect.right() - value_width).max(rect.x),
             y: rect.y,
             text: value.to_owned(),
             color: self.theme.fg_default,
@@ -674,6 +708,46 @@ mod tests {
         let pops = cmds.iter().filter(|c| matches!(c, DrawCommand::PopClip)).count();
         assert_eq!(pushes, 2);
         assert_eq!(pops, 2);
+    }
+
+    #[test]
+    fn a_stat_row_right_aligns_its_value_by_real_measurement() {
+        let mut ui = Context::new();
+        let cmds = frame(&mut ui, Input::default(), |ui| {
+            ui.panel("P", 0.0, 0.0, 260.0);
+            ui.stat("draw calls", "1284");
+            ui.stat("triangles", "9");
+            ui.end_panel();
+        });
+        let xs: Vec<f32> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                DrawCommand::Text { x, text, .. } if text == "1284" || text == "9" => Some(*x),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(xs.len(), 2);
+        // A longer value starts further left, because both end at the same
+        // right edge. With the old 0.6-em estimate the two drifted apart.
+        assert!(xs[0] < xs[1], "right alignment is wrong: {xs:?}");
+    }
+
+    #[test]
+    fn a_long_stat_key_is_truncated_rather_than_overlapping_its_value() {
+        let mut ui = Context::new();
+        let cmds = frame(&mut ui, Input::default(), |ui| {
+            ui.panel("P", 0.0, 0.0, 120.0);
+            ui.stat("an extremely long statistic name that cannot fit", "12345");
+            ui.end_panel();
+        });
+        let key = cmds.iter().find_map(|c| match c {
+            DrawCommand::Text { text, .. } if text.contains("extremely") || text.ends_with('…') => {
+                Some(text.clone())
+            }
+            _ => None,
+        });
+        let key = key.expect("the key should still be drawn");
+        assert!(key.ends_with('…'), "it should have been truncated: '{key}'");
     }
 
     #[test]

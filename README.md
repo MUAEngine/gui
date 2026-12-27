@@ -106,8 +106,29 @@ the mouse release needs, so a button never reports a click. It is now cleared
 at the end of the frame. Dragging off a button still cancels, which is what
 every other UI does.
 
-**Not yet written:** text measurement (widths are estimated), scrolling,
-text input, and the editor.
+### Text measurement
+
+`TextMeasure` is a trait the host implements, with `MonospaceMetrics` built in
+for the fixed-advance case the engine's own tooling uses. A host with a real
+font system supplies exact widths; one without still gets a usable profiler.
+
+It is a trait rather than a font library because this crate links no graphics
+API and so cannot own a glyph atlas. The first version instead estimated
+0.6 em per character everywhere, which made right-aligned numeric columns
+drift — and in a profiler, a column you cannot scan is a correctness problem.
+
+Two things the tests pin down:
+
+- **Measurement counts characters, not bytes.** Measuring `"日本"` by `len()`
+  makes it three times too wide.
+- **Truncation includes the ellipsis in its own measurement**, so the result
+  genuinely fits. Truncating to the limit and *then* appending `…` overflows
+  by the ellipsis's width, which is the usual way this is got wrong.
+
+`fit` binary-searches over **character boundaries**, never byte offsets —
+slicing through the middle of a multi-byte character panics.
+
+**Not yet written:** scrolling, text input, and the editor.
 
 A full scene editor is [non-goal N5](https://github.com/MUAEngine/docs/blob/main/analysis/01-goals-and-non-goals.md) for
 now — judging by Flax's repository, editor plumbing is a large fraction of an

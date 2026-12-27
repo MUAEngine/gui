@@ -45,8 +45,10 @@
 
 mod command;
 mod context;
+mod text;
 mod theme;
 
 pub use command::{Color, DrawCommand, Rect};
 pub use context::{Context, Input, MouseButton};
+pub use text::{MonospaceMetrics, TextMeasure};
 pub use theme::Theme;
