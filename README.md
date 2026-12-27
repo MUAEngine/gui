@@ -74,9 +74,40 @@ make ci
 
 ## Status
 
-**Scaffold. No code yet.** The immediate-mode core and the debug overlay are
-due with the [`2027.03` milestone](https://github.com/MUAEngine/docs/blob/main/analysis/08-roadmap.md); the inspector
-and scene debugger at `2027.12`.
+**The immediate-mode core works.** 27 tests, zero clippy warnings, `make ci`
+passing, and `unsafe_code = "forbid"` — this crate has no reason to touch raw
+memory.
+
+Widgets: `panel`, `label`, `caption`, `button`, `bar`, `separator`, `stat`.
+Everything emits [`DrawCommand`]s; nothing links a graphics API.
+
+### The design system is executable here
+
+Contrast ratios are **tested**, not eyeballed. That immediately found a real
+bug: the light theme's `fg.muted` was `#636C76`, which measures **2.18:1**
+against its panel background and fails the 3:1 floor for secondary text. The
+design system document has been corrected to `#414951`.
+
+A design system whose contrast rules are not executable is a design system
+whose contrast rules are wrong somewhere.
+
+Other rules that are tests rather than notes:
+
+- A hovered control **must** emit a focus ring — a control with no visible
+  focus state is unusable without a mouse.
+- A bar **must** print its percentage as text — colour alone is not a signal
+  roughly one in twelve people can read.
+- A theme switch must not move anything; geometry is shared between themes.
+
+### A bug the tests caught
+
+Clearing the active-widget state at the *start* of a frame destroys the state
+the mouse release needs, so a button never reports a click. It is now cleared
+at the end of the frame. Dragging off a button still cancels, which is what
+every other UI does.
+
+**Not yet written:** text measurement (widths are estimated), scrolling,
+text input, and the editor.
 
 A full scene editor is [non-goal N5](https://github.com/MUAEngine/docs/blob/main/analysis/01-goals-and-non-goals.md) for
 now — judging by Flax's repository, editor plumbing is a large fraction of an
