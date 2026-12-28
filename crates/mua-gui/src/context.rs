@@ -84,6 +84,11 @@ pub struct Context {
     screen_width: u32,
     screen_height: u32,
     panels: Vec<Panel>,
+    /// Rectangles of every panel closed this frame, for [`Context::wants_pointer`].
+    ///
+    /// Separate from `panels`, which is a stack and is empty by the time
+    /// anyone asks.
+    panel_rects: Vec<Rect>,
     hot: Option<WidgetId>,
     active: Option<WidgetId>,
     in_frame: bool,
@@ -123,6 +128,7 @@ impl Context {
             screen_width: 0,
             screen_height: 0,
             panels: Vec::new(),
+            panel_rects: Vec::new(),
             hot: None,
             active: None,
             in_frame: false,
@@ -160,6 +166,7 @@ impl Context {
     pub fn begin_frame(&mut self, width: u32, height: u32, input: Input) {
         self.commands.clear();
         self.panels.clear();
+        self.panel_rects.clear();
         self.prev_mouse_down = self.input.mouse_down;
         self.input = input;
         self.screen_width = width;
@@ -190,6 +197,23 @@ impl Context {
         }
         self.in_frame = false;
         std::mem::take(&mut self.commands)
+    }
+
+    /// `true` when the pointer is over this frame's UI.
+    ///
+    /// A host that draws its own world behind the UI — a viewport, a game —
+    /// asks this before acting on a click. Without it, clicking a button also
+    /// shoots whatever is behind the panel, which is the oldest bug in
+    /// immediate-mode UI integration.
+    ///
+    /// Answers for the panels **closed so far**, so it is asked after the UI
+    /// is built, not during. Panel rectangles rather than widget hit-boxes: a
+    /// click on a panel's padding is still the UI's, and `hot` would say it is
+    /// not.
+    #[must_use]
+    pub fn wants_pointer(&self) -> bool {
+        let (x, y) = (self.input.mouse_x, self.input.mouse_y);
+        self.panel_rects.iter().any(|rect| rect.contains(x, y))
     }
 
     /// `true` when the primary button went down this frame.
@@ -296,6 +320,10 @@ impl Context {
             thickness: self.theme.border_width,
         });
         self.commands.push(DrawCommand::PopClip);
+
+        // Recorded now that the height is known, so a host can ask whether a
+        // click belongs to the UI or to whatever is behind it.
+        self.panel_rects.push(Rect::new(panel.rect.x, panel.rect.y, panel.rect.width, height));
     }
 
     /// A line of text.
@@ -764,5 +792,60 @@ mod tests {
             ui.end_panel();
         });
         assert_eq!(first.len(), second.len(), "the draw list was not cleared");
+    }
+    #[test]
+    fn the_pointer_is_the_uis_when_it_is_over_a_panel() {
+        // The question a host with a viewport behind the UI has to ask before
+        // acting on a click.
+        let mut gui = Context::new();
+        gui.begin_frame(800, 600, Input { mouse_x: 20.0, mouse_y: 20.0, ..Input::default() });
+        gui.panel("TOOLS", 8.0, 8.0, 200.0);
+        gui.label("something");
+        gui.end_panel();
+        gui.end_frame();
+        assert!(gui.wants_pointer());
+    }
+
+    #[test]
+    fn the_pointer_is_not_the_uis_out_in_the_open() {
+        let mut gui = Context::new();
+        gui.begin_frame(800, 600, Input { mouse_x: 600.0, mouse_y: 400.0, ..Input::default() });
+        gui.panel("TOOLS", 8.0, 8.0, 200.0);
+        gui.label("something");
+        gui.end_panel();
+        gui.end_frame();
+        assert!(!gui.wants_pointer());
+    }
+
+    #[test]
+    fn a_panels_padding_counts_as_the_ui() {
+        // Below the last widget but inside the panel. Hit-testing widgets
+        // rather than the panel would call this empty space and let the click
+        // through.
+        let mut gui = Context::new();
+        gui.begin_frame(800, 600, Input { mouse_x: 100.0, mouse_y: 8.0, ..Input::default() });
+        gui.panel("TOOLS", 8.0, 8.0, 200.0);
+        gui.label("one");
+        gui.label("two");
+        gui.end_panel();
+        gui.end_frame();
+        assert!(gui.wants_pointer(), "the title bar is the panel too");
+    }
+
+    #[test]
+    fn a_panel_that_grew_last_frame_does_not_answer_for_this_one() {
+        // The rects are cleared per frame; a stale one would capture clicks
+        // over a panel that is no longer there.
+        let mut gui = Context::new();
+        gui.begin_frame(800, 600, Input { mouse_x: 20.0, mouse_y: 20.0, ..Input::default() });
+        gui.panel("TOOLS", 8.0, 8.0, 200.0);
+        gui.label("something");
+        gui.end_panel();
+        gui.end_frame();
+        assert!(gui.wants_pointer());
+
+        gui.begin_frame(800, 600, Input { mouse_x: 20.0, mouse_y: 20.0, ..Input::default() });
+        gui.end_frame();
+        assert!(!gui.wants_pointer(), "no panel this frame, no capture");
     }
 }
